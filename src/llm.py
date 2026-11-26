@@ -42,6 +42,8 @@ def _llamar(contents, *, temperature: float, json_mode: bool, modelos: list[str]
                 msg = str(e)
                 if "404" in msg or "NOT_FOUND" in msg:
                     break  # modelo no disponible: siguiente modelo
+                if "Timeout" in type(e).__name__ or "timed out" in msg.lower():
+                    break  # superó LLM_TIMEOUT_S: no reintentar el mismo modelo, probar el siguiente
                 if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
                     # cuota agotada: no insistir con este modelo durante un rato
                     m = re.search(r"retry in (\d+(?:\.\d+)?)s", msg)

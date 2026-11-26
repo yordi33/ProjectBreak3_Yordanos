@@ -24,13 +24,14 @@ CLASIFICACION_CSV = DATA_DIR / "211549-2-clasificacion-csv.csv"
 
 # ---------------------------------------------------------------- modelos
 # El primero disponible se usa; si la API devuelve 503/429/404 se prueba el siguiente.
+# PB3: en el servicio publicado gemini-3.5-flash llegó a tardar 155 s por la saturación de la API
+# (y provocó un 504); el modelo lite responde en ~2 s, así que va primero. Los retirados (404) se quitan.
 GEMINI_MODELS = [
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
-    "gemini-flash-lite-latest",
 ]
+LLM_TIMEOUT_S = 30  # tiempo máximo por llamada: si un modelo se cuelga se pasa al siguiente
 VISION_MODELS = GEMINI_MODELS
 # Embeddings: "local" (fastembed, CPU, sin cuota) por defecto; "gemini" usa gemini-embedding-001
 # (la cuota gratuita diaria se agotó a los ~750 chunks: ver informe, fallo 1).
