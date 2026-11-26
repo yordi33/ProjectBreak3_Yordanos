@@ -52,7 +52,8 @@ async def log_peticiones(request: Request, call_next):
     respuesta = await call_next(request)
     if request.url.path not in RUTAS_PUBLICAS and request.method != "OPTIONS":
         log.info("method=%s path=%s thread_id=%s duration_ms=%d status=%d", request.method, request.url.path,
-                 getattr(request.state, "thread_id", "-"), (time.perf_counter() - inicio) * 1000,
+                 getattr(request.state, "thread_id", None) or request.path_params.get("thread_id", "-"),
+                 (time.perf_counter() - inicio) * 1000,
                  respuesta.status_code)
     return respuesta
 
