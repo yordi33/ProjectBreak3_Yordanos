@@ -189,7 +189,25 @@ comprobación de `/health` contra un Postgres de servicio.
   nunca la `api_key`, la clave del LLM ni la `DATABASE_URL`. El access log de uvicorn está
   desactivado (`--no-access-log`) porque imprimiría `?api_key=` en la URL.
 
-## 9. Git
+## 9. Solución de problemas
+
+- **`CERTIFICATE_VERIFY_FAILED` en `docker build` o en el contenedor (Windows con antivirus que
+  inspecciona HTTPS, p. ej. Avast).** Solo en local:
+  ```bash
+  python scripts/ca_bundle_windows.py                       # crea certs/ca_bundle.pem (ignorado por git)
+  docker build --secret id=ca,src=certs/ca_bundle.pem -t infosport-api .
+  docker run --rm -p 8000:8000 --env-file .env \
+    -e DATABASE_URL=postgresql://infosport:infosport@host.docker.internal:5433/infosport \
+    -v "$PWD/certs/ca_bundle.pem:/certs/ca.pem:ro" -e SSL_CERT_FILE=/certs/ca.pem -e REQUESTS_CA_BUNDLE=/certs/ca.pem \
+    infosport-api
+  ```
+  En Render y en GitHub Actions no hace falta.
+- **Memoria.** El servicio cabe en 512 MB (pico medido: 338 MB con `docker run -m 512m`) gracias a
+  que las preguntas se embeben con una copia del modelo con pesos mapeados en memoria (ver informe).
+- **El primer `/ask` tras un rato tarda más.** El plan gratuito de Render duerme el servicio; la
+  primera petición lo despierta (cold start).
+
+## 10. Git
 
 `main` (lo que despliega Render) ← `develop` (integración) ← ramas por bloque:
 `feature/contrato-api`, `feature/api-ask`, `feature/postgres-historial`, `feature/seguridad-logs`,
