@@ -23,3 +23,6 @@ docs/
 specs/
 .streamlit/
 *.md
+
+# Certificados locales: se pasan como secreto del build, nunca dentro de la imagen
+certs/
