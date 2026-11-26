@@ -102,3 +102,29 @@ METEO_URL = "https://api.open-meteo.com/v1/forecast"
 MADRID_LAT, MADRID_LON = 40.4168, -3.7038
 HTTP_TIMEOUT = 8
 TIMEZONE = "Europe/Madrid"
+
+# ---------------------------------------------------------------- servicio (Project Break 3)
+# Todo lo que cambia entre local y Render sale del entorno: .env en local, panel de Render en producción.
+import os  # noqa: E402
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(PROJECT_DIR / ".env")
+
+API_VERSION = "1.0.0"
+
+
+def normalizar_database_url(url: str) -> str:
+    """Render entrega postgres://…; SQLAlchemy quiere postgresql+<driver>://…"""
+    url = (url or "").strip()
+    for prefijo in ("postgres://", "postgresql://"):
+        if url.startswith(prefijo):
+            return "postgresql+psycopg://" + url[len(prefijo):]
+    return url
+
+
+DATABASE_URL = normalizar_database_url(os.getenv("DATABASE_URL", ""))
+API_KEY = os.getenv("API_KEY", "").strip()
+ASK_TIMEOUT_SECONDS = float(os.getenv("ASK_TIMEOUT_SECONDS", "300"))
+RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:8501").split(",") if o.strip()]
