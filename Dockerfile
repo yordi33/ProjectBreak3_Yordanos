@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # InfoSport Agente API: una sola imagen con API (FastAPI) + agente (LangGraph) + RAG (Chroma).
 FROM python:3.13-slim
 
@@ -12,14 +13,20 @@ WORKDIR /app
 
 # 1) Dependencias primero: esta capa se reaprovecha mientras requirements.txt no cambie
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Secreto OPCIONAL "ca": solo en local, si un antivirus inspecciona el HTTPS
+# (docker build --secret id=ca,src=certs/ca_bundle.pem …). En Render y en CI no se pasa y no cambia nada.
+RUN --mount=type=secret,id=ca,required=false \
+    if [ -f /run/secrets/ca ]; then export PIP_CERT=/run/secrets/ca; fi; \
+    pip install -r requirements.txt
 
 # 2) Código, corpus (data/) e imagen de demo (assets/). .dockerignore deja fuera .env, .venv, .git y output/
 COPY . .
 
 # 3) RAG dentro de la imagen, construido en el build (no al arrancar): descarga el modelo de
 #    embeddings local (fastembed) y crea el índice Chroma en output/. No necesita la clave del LLM.
-RUN python main.py --prepare --index
+RUN --mount=type=secret,id=ca,required=false \
+    if [ -f /run/secrets/ca ]; then export SSL_CERT_FILE=/run/secrets/ca REQUESTS_CA_BUNDLE=/run/secrets/ca; fi; \
+    python main.py --prepare --index
 
 # 4) Usuario sin privilegios
 RUN useradd --create-home --uid 1000 app && chown -R app:app /app

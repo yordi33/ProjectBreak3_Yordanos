@@ -22,3 +22,6 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Certificados locales (antivirus que inspecciona HTTPS)
+certs/
