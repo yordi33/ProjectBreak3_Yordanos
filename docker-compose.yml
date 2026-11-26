@@ -1,0 +1,35 @@
+# Desarrollo en local:
+#   docker compose up -d db            → solo PostgreSQL (la API la arrancas con uvicorn desde el .venv)
+#   docker compose up --build          → PostgreSQL + la imagen de la API (igual que en Render)
+# En Render no se usa este fichero: allí hay un Web Service (Dockerfile) y un PostgreSQL managed.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: infosport
+      POSTGRES_PASSWORD: infosport
+      POSTGRES_DB: infosport
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infosport"]
+      interval: 3s
+      retries: 20
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      # dentro de la red de compose la base de datos se llama "db" y escucha en 5432
+      DATABASE_URL: postgresql://infosport:infosport@db:5432/infosport
+      PORT: 8000
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
