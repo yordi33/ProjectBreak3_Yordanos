@@ -1,0 +1,5 @@
+# Front (cliente HTTP de la API). No necesita el agente ni el RAG.
+streamlit>=1.40
+requests>=2.32
+python-dotenv>=1.0
+tzdata>=2024.1
