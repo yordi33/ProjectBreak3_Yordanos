@@ -1,0 +1,25 @@
+# Secretos: nunca dentro de la imagen
+.env
+*.env
+front/.env
+
+# Entornos y control de versiones
+.venv/
+venv/
+.git/
+.github/
+
+# Artefactos locales: el índice del RAG se reconstruye en el docker build
+output/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Lo que el servicio no necesita
+front/
+tests/
+entregables/
+docs/
+specs/
+.streamlit/
+*.md
