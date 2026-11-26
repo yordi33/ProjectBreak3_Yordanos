@@ -76,5 +76,20 @@ _(pendiente del despliegue)_
    estaban retirados (404). Solución: timeout de 30 s por llamada (`LLM_TIMEOUT_S`) que salta al
    siguiente modelo, y `gemini-3.5-flash-lite` (≈2 s) primero. El mismo turno bajó a ≈20 s.
    Después: medir latencia por modelo y elegir el orden en caliente.
-2. _(pendiente)_
-3. _(pendiente)_
+2. **La imagen no cabía en 512 MB de RAM (plan gratuito de Render).** Con el contenedor arrancado,
+   un turno subía a **777–811 MB**. Medido por partes: la API y las librerías ≈ 206 MB, y el modelo
+   de embeddings de las preguntas ≈ 600 MB (ONNX Runtime con optimizaciones de grafo + el
+   `tokenizer.json` de 250 000 piezas, que solo él ocupaba 278 MB). Solución sin cambiar los
+   vectores: en el `docker build` se guarda una copia del mismo modelo con los **pesos en un
+   fichero externo que ONNX Runtime mapea en memoria** (de la tabla de vocabulario solo se cargan
+   las filas usadas) y se usa el **tokenizador SentencePiece** original (54 MB, mismos ids). Coseno
+   1,000000 frente a fastembed en todas las preguntas probadas. Resultado con el contenedor
+   limitado a 512 MB (`docker run -m 512m`): **170 MB al arrancar y 338 MB de pico** con turnos de
+   RAG, API, partidos y multimodal, sin OOM. Después: vigilar la métrica de memoria de Render.
+3. **El antivirus rompía el HTTPS en local (Docker y Python).** Avast inspecciona el HTTPS con su
+   propio certificado raíz; `pip` dentro del `docker build` fallaba con `CERTIFICATE_VERIFY_FAILED`
+   y lo mismo las llamadas a Gemini desde el contenedor. En Render y en GitHub Actions no pasa.
+   Solución solo para desarrollo: `scripts/ca_bundle_windows.py` exporta los certificados de Windows
+   y se pasan al build como **secreto opcional** (`--secret id=ca,…`, nunca se copia a la imagen) y
+   al contenedor local con `SSL_CERT_FILE`. Después: documentarlo en el README como paso de
+   «solución de problemas» y no depender de él en ningún entorno compartido.
