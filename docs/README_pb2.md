@@ -14,10 +14,10 @@ propone un plan que un humano **aprueba o rechaza** (HITL). Las conversaciones s
 
 | | |
 |---|---|
-| **Vídeo de la presentación** (13 min) | [entregables/presentacion_infosport_agente.mp4](entregables/presentacion_infosport_agente.mp4) |
-| Diapositivas (PDF) | [entregables/presentacion_infosport_agente.pdf](entregables/presentacion_infosport_agente.pdf) |
-| Guion | [entregables/guion_presentacion.pdf](entregables/guion_presentacion.pdf) |
-| Informe de decisiones | [entregables/informe_decisiones.md](entregables/informe_decisiones.md) |
+| **Vídeo de la presentación** (13 min) | [entregables/presentacion_infosport_agente.mp4](../entregables/pb2/presentacion_infosport_agente.mp4) |
+| Diapositivas (PDF) | [entregables/presentacion_infosport_agente.pdf](../entregables/pb2/presentacion_infosport_agente.pdf) |
+| Guion | [entregables/guion_presentacion.pdf](../entregables/pb2/guion_presentacion.pdf) |
+| Informe de decisiones | [entregables/informe_decisiones.md](../entregables/pb2/informe_decisiones.md) |
 
 ---
 
@@ -27,7 +27,7 @@ propone un plan que un humano **aprueba o rechaza** (HITL). Las conversaciones s
 qué normas hay que cumplir, cómo va su equipo en los Juegos Deportivos Municipales, dónde está y
 cuándo abre un polideportivo, si hace tiempo para jugar fuera y qué pone en un cartel.
 
-**Origen del RAG:** viene del **PB1** (InfoSport, el mismo corpus), con mejoras documentadas en [specs/01_rag.md](specs/01_rag.md).
+**Origen del RAG:** viene del **PB1** (InfoSport, el mismo corpus), con mejoras documentadas en [specs/01_rag.md](../specs/01_rag.md).
 
 | Sí resuelve | No resuelve (se abstiene / lo dice) |
 |---|---|
@@ -70,8 +70,8 @@ la ruta. `done` solo lo pone a `True` el nodo `aplicar` cuando un humano aprueba
 El repositorio no contiene secretos: la API key vive en `.env`.
 
 ### Spec-Driven Development
-Antes de programar cada bloque se escribió su especificación en [specs/](specs/): [visión y contrato](specs/00_vision_y_contrato.md),
-[RAG](specs/01_rag.md), [tools](specs/02_tools.md), [grafo y HITL](specs/03_grafo_hitl.md) y [clientes](specs/04_clientes.md).
+Antes de programar cada bloque se escribió su especificación en [specs/](../specs/): [visión y contrato](../specs/00_vision_y_contrato.md),
+[RAG](../specs/01_rag.md), [tools](../specs/02_tools.md), [grafo y HITL](../specs/03_grafo_hitl.md) y [clientes](../specs/04_clientes.md).
 Esas specs guiaron la implementación, y los criterios de aceptación de cada una se comprobaron al final.
 
 ---
@@ -192,23 +192,23 @@ streamlit run app.py
 
 **Pedido mixto → dos especialistas → plan en pausa HITL.** El chat se bloquea hasta que apruebas o rechazas en la barra lateral.
 
-![Chat con plan pendiente de aprobación](docs/img/01_chat_plan_hitl.png)
+![Chat con plan pendiente de aprobación](img/01_chat_plan_hitl.png)
 
 **Debug:** flags del hilo, traza de tools (especialista, tool, categoría, status, ms, args), log del grafo e historial HITL.
 
-![Expander de debug con traza de tools y log del grafo](docs/img/02_debug_trazas.png)
+![Expander de debug con traza de tools y log del grafo](img/02_debug_trazas.png)
 
 **Aprobar** → `done=True`.
 
-![Plan aprobado, done=True](docs/img/03_aprobado_done.png)
+![Plan aprobado, done=True](img/03_aprobado_done.png)
 
 **Multimodal:** con «Usar assets/imagen_demo.png» marcado, el supervisor envía el pedido a `especialista_imagen` → `describir_imagen`.
 
-![Lectura del cartel con la tool multimodal](docs/img/04_multimodal.png)
+![Lectura del cartel con la tool multimodal](img/04_multimodal.png)
 
 **Rechazar** → el plan se descarta (`done=False`) y el chat vuelve a aceptar pedidos en el mismo `thread_id`.
 
-![Plan rechazado](docs/img/05_rechazado.png)
+![Plan rechazado](img/05_rechazado.png)
 
 **CLI** (`python main.py --demo --auto`, extracto real):
 
@@ -276,7 +276,7 @@ tipo de prompt, y las APIs se fuerzan a usar su fallback local. Se ejecutan auto
 - **SqliteSaver**: pon `CHECKPOINTER = "sqlite"` en `config.py` y los checkpoints se guardan en `output/checkpoints.sqlite`, así sobreviven a reinicios del proceso.
 - Una cuarta tool de datos estructurados (`consultar_partidos`) y una segunda API (`tiempo_madrid`).
 - El modelo cambia solo a otro si el primero está saturado (503).
-- SDD en [specs/](specs/).
+- SDD en [specs/](../specs/).
 
 ## 11. Solución de problemas (Windows)
 
