@@ -1,293 +1,214 @@
-# InfoSport Agente · Project Break 2 (LangGraph)
+# InfoSport Agente · Project Break 3 (MLOps: API, datos y deploy)
 
-Asistente **multiagente** sobre el **deporte municipal de Madrid** construido con **LangGraph**.
-Un supervisor reparte el trabajo entre tres especialistas que usan tools controladas: el **RAG
-completo del Project Break 1** (reglamento de instalaciones deportivas municipales + Juegos Deportivos
-Municipales), **APIs abiertas** (polideportivos de datos.madrid.es y tiempo de Open-Meteo), una
-herramienta auxiliar de hora y una tool **multimodal** que lee carteles. Antes de cerrar, el agente
-propone un plan que un humano **aprueba o rechaza** (HITL). Las conversaciones se guardan con
-`MemorySaver` + `thread_id`, y hay dos clientes: **CLI** y **Streamlit**.
+El agente multiagente del **Project Break 2** (deporte municipal de Madrid: reglamento de
+instalaciones, Juegos Deportivos Municipales, polideportivos, tiempo y lectura de carteles),
+publicado como **servicio**: API REST con FastAPI y Swagger, historial en **PostgreSQL**, imagen
+**Docker**, despliegue en **Render** y un front **Streamlit** que solo habla HTTP con la URL pública.
 
-> Proyecto individual de Yordanos López Díaz · Bootcamp The Bridge · pieza 2 de 3 (RAG → **Agente** → MLOps).
-
-### 🎥 Presentación
+> Proyecto individual de Yordanos López Díaz · Bootcamp The Bridge · pieza 3 de 3:
+> **PB1** RAG ([yordi33/Project_Break](https://github.com/yordi33/Project_Break)) →
+> **PB2** agente LangGraph ([yordi33/ProjectBreak2_Yordanos](https://github.com/yordi33/ProjectBreak2_Yordanos)) →
+> **PB3** este servicio.
 
 | | |
 |---|---|
-| **Vídeo de la presentación** (13 min) | [entregables/presentacion_infosport_agente.mp4](entregables/presentacion_infosport_agente.mp4) |
-| Diapositivas (PDF) | [entregables/presentacion_infosport_agente.pdf](entregables/presentacion_infosport_agente.pdf) |
-| Guion | [entregables/guion_presentacion.pdf](entregables/guion_presentacion.pdf) |
+| **URL del servicio (Render)** | `https://<servicio>.onrender.com` · se completa tras el despliegue |
+| Swagger | `<URL>/docs` |
+| Health | `<URL>/health` |
+| Contrato HTTP (escrito antes del código) | [specs/05_api_contrato.md](specs/05_api_contrato.md) |
 | Informe de decisiones | [entregables/informe_decisiones.md](entregables/informe_decisiones.md) |
+| README del agente (PB2) | [docs/README_pb2.md](docs/README_pb2.md) |
 
 ---
 
-## 1. Dominio, alcance y diseño (Parte 1)
+## 1. Arquitectura
 
-**Tema:** el asistente ayuda a quien usa las instalaciones deportivas municipales de Madrid. Responde
-qué normas hay que cumplir, cómo va su equipo en los Juegos Deportivos Municipales, dónde está y
-cuándo abre un polideportivo, si hace tiempo para jugar fuera y qué pone en un cartel.
+```
+Front Streamlit (en local)                      front/streamlit_app.py · solo HTTP
+        │  HTTPS   API_BASE_URL = URL de Render
+        ▼
+FastAPI  +  agente PB2  +  RAG (Chroma)          ← un solo contenedor (Dockerfile) en Render
+        │  /health  /docs  /ask  /approve  /threads/{id}/messages
+        │  DATABASE_URL                                   │ GOOGLE_API_KEY
+        ▼                                                 ▼
+PostgreSQL managed (Render)                       Gemini API (LLM) · datos.madrid.es · Open-Meteo
+```
 
-**Origen del RAG:** viene del **PB1** (InfoSport, el mismo corpus), con mejoras documentadas en [specs/01_rag.md](specs/01_rag.md).
+- La API **no reescribe el grafo**: `/ask` llama a `procesar_turno` y `/approve` a `aprobar_plan`
+  del PB2 (`src/agent.py`) a través de `src/service.py`.
+- El **historial de turnos cerrados** va a PostgreSQL (tablas `conversation` y `message`).
+- El **checkpoint del grafo** sigue en `MemorySaver` (memoria del proceso): un reinicio pierde un
+  HITL a medias, pero no el historial. Por eso el servicio corre con **un solo proceso**.
 
-| Sí resuelve | No resuelve (se abstiene / lo dice) |
+## 2. Contrato HTTP
+
+Detalle completo (schemas y códigos) en [specs/05_api_contrato.md](specs/05_api_contrato.md).
+
+| Método | Ruta | `api_key` | Qué hace |
+|---|---|---|---|
+| GET | `/health` | No | Pulso del servicio; indica que el almacenamiento es `postgresql` |
+| GET | `/docs` | No | Swagger con los schemas |
+| POST | `/ask` | Sí | Un turno del agente (`AskIn` → `AskOut`) |
+| POST | `/approve` | Sí | HITL: aprobar o rechazar el plan (`ApproveIn` → `AskOut`) |
+| GET | `/threads/{thread_id}/messages` | Sí | Historial del hilo leído de PostgreSQL (`list[MessageOut]`) |
+
+- `AskIn`: `pregunta`, `thread_id` (opcional), `auto_aprobar` (por defecto `true`), `imagen_demo` (por defecto `false`).
+- `AskOut`: `respuesta`, `thread_id`, `done`, `pendiente_hitl`, `plan`, `tools`, `error`.
+- `ApproveIn`: `thread_id`, `aprobado`, `comentario`.
+- `MessageOut`: `role`, `content`, `turno`, `created_at` (orden temporal).
+
+| Situación | Código |
 |---|---|
-| Normas, derechos, obligaciones y sanciones del Reglamento | Datos que no estén en el corpus ni en las tools (calorías, precios no publicados…) |
-| Clasificaciones por grupo 2025/2026 | Reservas o pagos reales: solo **propone** un plan |
-| Partidos por equipo, fecha, estado o deporte | Inventar datos si una tool falla |
-| Dirección, horario de taquilla y transporte de polideportivos | |
-| Tiempo actual en Madrid · fecha y hora | |
-| Leer un cartel, panel o folleto (imagen) | |
+| Sin `api_key` o clave incorrecta | 401 |
+| Body inválido | 422 |
+| Servicio sin `API_KEY` configurada | 503 |
+| Más de `RATE_LIMIT_PER_MINUTE` peticiones por minuto | 429 |
+| El turno supera `ASK_TIMEOUT_SECONDS` | 504 |
 
-### Grafo
-
-```mermaid
-flowchart LR
-    START((START)) --> S[supervisor]
-    S -->|elige| N[especialista_normativa<br/>rag_ask · hora_actual]
-    S -->|elige| I[especialista_instalaciones<br/>buscar_polideportivos · tiempo_madrid<br/>consultar_partidos · hora_actual]
-    S -->|elige| M[especialista_imagen<br/>describir_imagen]
-    N --> S
-    I --> S
-    M --> S
-    S -->|notas suficientes| Y[sintetizar<br/>respuesta + plan]
-    Y --> S
-    S -->|FINISH| A{{aplicar<br/>interrupt_before = HITL}}
-    A -->|aprobar: done=True<br/>rechazar: reset parcial| END((END))
-```
-
-| Especialista | Responsabilidad | Tools (allowlist) |
-|---|---|---|
-| `especialista_normativa` | Reglamento, JDM, clasificaciones | `rag_ask`, `hora_actual` |
-| `especialista_instalaciones` | Polideportivos, tiempo, partidos | `buscar_polideportivos`, `tiempo_madrid`, `consultar_partidos`, `hora_actual` |
-| `especialista_imagen` | Imágenes adjuntas | `describir_imagen` |
-
-**Límites en Python** ([config.py](config.py)): `MAX_ITER=6` (vueltas del supervisor), `MAX_STEPS=3`
-(tools por especialista), `MAX_TURNS=20` (turnos por hilo) y `MAX_MENSAJE=500`. Si el LLM del
-supervisor falla o elige algo que no existe, un **fallback determinista** por palabras clave decide
-la ruta. `done` solo lo pone a `True` el nodo `aplicar` cuando un humano aprueba.
-
-**Datos:** todos son públicos (datos.madrid.es, sede.madrid.es, Open-Meteo) y el uso es educativo.
-El repositorio no contiene secretos: la API key vive en `.env`.
-
-### Spec-Driven Development
-Antes de programar cada bloque se escribió su especificación en [specs/](specs/): [visión y contrato](specs/00_vision_y_contrato.md),
-[RAG](specs/01_rag.md), [tools](specs/02_tools.md), [grafo y HITL](specs/03_grafo_hitl.md) y [clientes](specs/04_clientes.md).
-Esas specs guiaron la implementación, y los criterios de aceptación de cada una se comprobaron al final.
-
----
-
-## 2. Estructura
+## 3. Estructura
 
 ```
-ProjectBreak2_Yordanos/
-├── config.py               # límites, modelos, rutas y allowlist por especialista
-├── gemini_auth.py          # cliente Gemini (GOOGLE_API_KEY)
-├── main.py                 # CLI: prepare/index · rag · tool · demo · chat (HITL)
-├── app.py                  # Streamlit (cliente del grafo)
-├── rag/                    # RAG completo (PB1): load · chunk · embed · index · retrieve · generate · logic
+ProjectBreak3_Yordanos/
+├── app.py                 # FastAPI: rutas, CORS, timeout y log por petición
+├── schemas.py             # AskIn, AskOut, ApproveIn, MessageOut, HealthOut
+├── security.py            # API key, rate limit, filtro de logs sin secretos
+├── config.py              # rutas, modelos, límites del agente y variables del servicio
 ├── src/
-│   ├── state.py            # EstadoProducto (lo que ven CLI / UI)
-│   ├── llm.py              # Gemini texto / JSON / visión con fallback de modelos
-│   ├── graph.py            # StateGraph multiagente + MemorySaver + interrupt_before
-│   ├── agent.py            # procesar_turno · aprobar_plan · get_graph
-│   └── tools/              # allowlist + ejecutar_tool + 6 tools
-├── scripts/crear_imagen_demo.py
-├── data/                   # corpus RAG + fallback/ de las APIs
-├── assets/imagen_demo.png  # demo multimodal
-├── specs/                  # SDD
-├── tests/                  # pytest: tools, RAG, grafo y HITL (sin red ni API key)
-├── docs/img/               # capturas del README
-├── entregables/            # informe · presentación (PDF y vídeo MP4) · guion
-└── .streamlit/config.toml
+│   ├── service.py         # API ↔ agente (procesar_turno / aprobar_plan) + guardado del turno
+│   ├── db.py, models.py   # SQLModel: engine, create_all, Conversation y Message
+│   ├── agent.py, graph.py # agente y grafo del PB2 (sin cambios de lógica)
+│   └── tools/             # allowlist del PB2 (RAG, APIs, hora, multimodal)
+├── rag/                   # RAG del PB1/PB2 (se indexa dentro de la imagen Docker)
+├── data/  assets/         # corpus y cartel de ejemplo
+├── front/streamlit_app.py # cliente HTTP (no importa el grafo)
+├── Dockerfile  .dockerignore  docker-compose.yml
+├── specs/                 # SDD: contratos escritos antes del código (05 = API)
+├── tests/                 # pytest: agente, RAG, tools y API (sin LLM ni red)
+└── entregables/           # informe del PB3 (y entregables del PB2 en entregables/pb2/)
 ```
 
----
+## 4. Puesta en marcha en local
 
-## 3. Instalación
+Requisitos: Python 3.10+ (probado con 3.13) y Docker Desktop.
 
 ```bash
-git clone https://github.com/yordi33/ProjectBreak2_Yordanos.git
-cd ProjectBreak2_Yordanos
+git clone https://github.com/yordi33/ProjectBreak3_Yordanos.git
+cd ProjectBreak3_Yordanos
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env             # Windows: copy .env.example .env
+.venv\Scripts\activate            # Windows  (Mac/Linux: source .venv/bin/activate)
+pip install -r requirements-dev.txt
+cp .env.example .env              # rellena GOOGLE_API_KEY y API_KEY
 ```
 
-Edita `.env` y pon tu `GOOGLE_API_KEY` (de Google AI Studio). Los modelos se configuran en
-`config.GEMINI_MODELS`: se usa el primero disponible y, si da 503/429/404, se pasa al siguiente.
+**PostgreSQL en local** (contenedor en el puerto 5433, ya configurado en `.env.example`):
 
-## 4. Indexar el RAG
+```bash
+docker compose up -d db
+```
+
+**Índice del RAG** (solo la primera vez en local; en Docker se construye en el build):
 
 ```bash
 python main.py --prepare --index
 ```
 
-Hace `load → chunk → embed → Chroma`: genera 1.674 chunks en `output/chroma_db` en 1-2 minutos.
-Los embeddings se calculan **en local** con `fastembed`
-(`paraphrase-multilingual-MiniLM-L12-v2`, multilingüe, 384 dimensiones). El modelo se descarga
-una sola vez en `output/modelos/`. También se puede usar `gemini-embedding-001` poniendo
-`EMBEDDING_PROVIDER = "gemini"` en `config.py`, pero la cuota gratuita diaria se agota antes de
-terminar el corpus (ver el informe). El proceso es **reanudable**: si se corta, solo embebe lo que
-falta. La carpeta `output/` no se sube al repo.
-
-Prueba del RAG sin el agente:
+**API**:
 
 ```bash
-python main.py --rag "¿Qué multa máxima se aplica a las infracciones muy graves?"
+uvicorn app:app --port 8000 --no-access-log
 ```
+
+- Swagger: <http://127.0.0.1:8000/docs> → botón **Authorize** → pega tu `API_KEY` → prueba `POST /ask`
+  con `auto_aprobar=true`.
+- Health: <http://127.0.0.1:8000/health>
+
+**Front** (en otra terminal):
 
 ```bash
-python main.py --rag "¿Cuántas calorías quema un adulto en las barcas de recreo?"
+pip install -r front/requirements.txt
+cp front/.env.example front/.env  # API_BASE_URL y API_KEY
+streamlit run front/streamlit_app.py
 ```
 
-La primera pregunta está en el corpus: responde con fuentes y chunks. La segunda está fuera del
-corpus: devuelve `hay_evidencia=false` (abstención).
+## 5. Docker
 
-## 5. Ejecutar
-
-**Probar las tools aisladas (sin el grafo):**
+La imagen lleva la API, el agente, el corpus y el **índice del RAG construido en el `docker build`**
+(`python main.py --prepare --index`, que descarga el modelo de embeddings local y crea Chroma).
+Escucha en `0.0.0.0:${PORT:-8000}`.
 
 ```bash
-python main.py --tool hora_actual
+docker build -t infosport-api .
+docker run --rm -p 8000:8000 --env-file .env \
+  -e DATABASE_URL=postgresql://infosport:infosport@host.docker.internal:5433/infosport \
+  infosport-api
+curl http://localhost:8000/health
 ```
 
-```bash
-python main.py --tool buscar_polideportivos --args "{\"distrito\": \"Retiro\"}"
-```
+O todo junto (Postgres + API): `docker compose up --build`.
 
-```bash
-python main.py --tool borrar_todo
-```
+## 6. Despliegue en Render
 
-La última sale `bloqueada` por la allowlist.
+1. **PostgreSQL**: *New → PostgreSQL* (plan free). Copia su **Internal Database URL**.
+2. **Web Service**: *New → Web Service* → conecta este repositorio → rama `main` → runtime **Docker**.
+   - Health check path: `/health`
+   - Auto-deploy: activado (cada push a `main` redespliega).
+3. **Variables de entorno** en el panel del Web Service (nunca en el repo):
 
-**Demo guiada de la CLI** (3 pedidos en el mismo `thread_id`, con decisiones HITL automáticas: aprobar, rechazar y aprobar):
-
-```bash
-python main.py --demo --auto
-```
-
-**CLI interactiva con HITL manual** (comandos: `/imagen` para adjuntar la imagen demo, `/nueva`, `/historial`, `/salir`):
-
-```bash
-python main.py --chat
-```
-
-**Streamlit:**
-
-```bash
-streamlit run app.py
-```
-
-## 6. Cómo probar el HITL y el multimodal
-
-1. Pide algo, por ejemplo: *«¿A qué hora cierra la taquilla del CDM La Elipa y hace buen tiempo hoy para correr?»*.
-2. El log muestra `supervisor → especialista_instalaciones → buscar_polideportivos, tiempo_madrid → sintetizar → FINISH`, y el grafo **se pausa** antes de `aplicar`.
-3. **Aprobar**: `done=True` y queda en el historial del hilo. **Rechazar**: el plan se descarta (`done=False`) y puedes enviar otro pedido en el mismo `thread_id`.
-4. **Multimodal**: en Streamlit marca «Usar assets/imagen_demo.png» o sube una imagen. En la CLI escribe `/imagen`. Después pregunta *«Lee este cartel: ¿qué días cierra el centro?»*. El supervisor envía el pedido a `especialista_imagen` → `describir_imagen`.
-5. El expander **Debug** muestra los flags (`thread_id`, `hitl_pendiente`, `done`), la tabla de trazas de tools, el log del grafo y el historial HITL.
-
-### Capturas
-
-**Pedido mixto → dos especialistas → plan en pausa HITL.** El chat se bloquea hasta que apruebas o rechazas en la barra lateral.
-
-![Chat con plan pendiente de aprobación](docs/img/01_chat_plan_hitl.png)
-
-**Debug:** flags del hilo, traza de tools (especialista, tool, categoría, status, ms, args), log del grafo e historial HITL.
-
-![Expander de debug con traza de tools y log del grafo](docs/img/02_debug_trazas.png)
-
-**Aprobar** → `done=True`.
-
-![Plan aprobado, done=True](docs/img/03_aprobado_done.png)
-
-**Multimodal:** con «Usar assets/imagen_demo.png» marcado, el supervisor envía el pedido a `especialista_imagen` → `describir_imagen`.
-
-![Lectura del cartel con la tool multimodal](docs/img/04_multimodal.png)
-
-**Rechazar** → el plan se descarta (`done=False`) y el chat vuelve a aceptar pedidos en el mismo `thread_id`.
-
-![Plan rechazado](docs/img/05_rechazado.png)
-
-**CLI** (`python main.py --demo --auto`, extracto real):
-
-```text
-── turno 1 · thread infosport-b1ccdf9e · pedido: Quiero ir a nadar al Centro Deportivo Municipal Moratalaz…
-[supervisor] iter 1 → especialista_instalaciones (LLM gemini-3.5-flash-lite: Necesitamos consultar los horarios de taquilla…)
-[especialista_instalaciones] paso 1: buscar_polideportivos({"texto": "Moratalaz", "distrito": "Moratalaz", "max_resultados": 1}) → ok (1047 ms)
-[supervisor] iter 2 → especialista_normativa (LLM gemini-3.5-flash-lite: Falta consultar las normas del reglamento…)
-[especialista_normativa] paso 1: rag_ask({"pregunta": "…normas de uso para natacion"}) → ok (4535 ms)
-[supervisor] iter 3 → sintetizar (LLM gemini-3.5-flash-lite: Tenemos todos los datos necesarios…)
-[sintetizar] respuesta + plan de 3 pasos (gemini-3.5-flash-lite) → listo para HITL
-[supervisor] plan listo → FINISH → aplicar (pausa HITL)
-[HITL] grafo en pausa antes de 'aplicar' (interrupt_before) → esperando decisión humana
-🧑 HITL (auto): APROBAR
-  flags: {'thread_id': 'infosport-b1ccdf9e', 'turnos': 1, 'hitl_pendiente': False, 'done': True}
-```
-
-## 7. Tools
-
-| Tool | Tipo | Fuente | Fallback |
-|---|---|---|---|
-| `rag_ask` | RAG completo | `rag.responder()` → Chroma + Gemini | error en traza |
-| `buscar_polideportivos` | API externa | [datos.madrid.es · polideportivos](https://datos.madrid.es/egob/catalogo/200186-0-polideportivos.json) | `data/fallback/polideportivos.json` |
-| `tiempo_madrid` | API externa | [Open-Meteo](https://open-meteo.com/) | `data/fallback/tiempo_madrid.json` (marcado «NO actuales») |
-| `consultar_partidos` | datos estructurados (extra) | CSV de partidos con pandas | — |
-| `hora_actual` | auxiliar | `datetime` Europe/Madrid | — |
-| `describir_imagen` | multimodal | Gemini visión (solo `assets/` y `output/uploads/`) | — |
-
-**Cómo se conecta el RAG:** `src/tools/rag_ask.py` envuelve `rag.responder(pregunta)` con `@tool`
-de LangChain. El especialista propone `{"tool": "rag_ask", "args": {...}}` y `ejecutar_tool`
-comprueba la allowlist, ejecuta la tool y deja la traza (nombre, args, status, ms y preview).
-
-## 8. Corpus del RAG (fuentes)
-
-| Archivo | Formato | Fuente | Descarga |
-|---|---|---|---|
-| `eli-es-md-01860896-reg-2012-10-15-(1)-dof-spa.pdf` | PDF (25 págs.) | [Reglamento de instalaciones deportivas municipales](https://sede.madrid.es/eli/es-md-01860896/reg/2012/10/15/(1)/dof/spa/pdf) | 2026-09-16 (PB1) |
-| `211549-2-clasificacion-csv.csv` | CSV (8.769 filas → 1.557 grupos) | [Competiciones municipales temporada vigente](https://datos.madrid.es/dataset/211549-0-juegos-deportivos-actual) | 2026-10-10 (PB1) |
-| `211549-0-partidos-csv.csv` | CSV (28.743 filas, tool estructurada) | ídem | 2026-10-10 (PB1) |
-| `211549-4/5-juegos-deportivos-actual.pdf` | PDF | Descripción de campos de partidos y clasificación (ídem) | 2026-09-16 (PB1) |
-| `fallback/polideportivos.json` | JSON | API datos.madrid.es | 2026-11-02 |
-| `fallback/tiempo_madrid.json` | JSON | API Open-Meteo | 2026-11-02 |
-
-`assets/imagen_demo.png` se genera con [scripts/crear_imagen_demo.py](scripts/crear_imagen_demo.py) a partir de los datos abiertos
-del CDM Moratalaz. Es una ficha propia de demo, no un cartel oficial.
-
-## 9. Tests
-
-```bash
-pytest
-```
-
-48 tests en unos 4 segundos, **sin red ni API key**: el LLM se sustituye por un falso que responde según el
-tipo de prompt, y las APIs se fuerzan a usar su fallback local. Se ejecutan automáticamente en GitHub Actions
-(`.github/workflows/tests.yml`) en cada push y en cada Pull Request a `main` o `develop`.
-
-| Archivo | Qué comprueba |
+| Variable | Valor |
 |---|---|
-| `tests/test_tools.py` | Allowlist global y por especialista, formato de la traza, errores sin romper el grafo, fallback sin red de las APIs, filtros de `consultar_partidos`, rutas prohibidas en `describir_imagen` |
-| `tests/test_rag.py` | Un documento por grupo de clasificación sin partir en chunks, validación de preguntas, respuesta con evidencia, abstención, contenido del prompt y la tool `rag_ask` |
-| `tests/test_grafo.py` | Fallback del supervisor, `MAX_ITER`, `MAX_STEPS`, tools bloqueadas, pausa HITL, aprobar (`done=True`), rechazar y seguir en el mismo `thread_id`, hilos aislados y grafo funcionando con el LLM caído |
+| `DATABASE_URL` | Internal Database URL del PostgreSQL (`postgres://…` se normaliza solo) |
+| `API_KEY` | clave de demo (la que se envía al profesorado por el canal de entrega) |
+| `GOOGLE_API_KEY` | clave de Gemini |
+| `CORS_ORIGINS` | `http://localhost:8501` |
+| `ASK_TIMEOUT_SECONDS` | `300` |
+| `RATE_LIMIT_PER_MINUTE` | `30` |
 
-## 10. Extras
+4. Comprueba `https://<servicio>.onrender.com/health` (debe decir `"storage": "postgresql"`) y `/docs`.
+5. Front contra Render: en `front/.env` pon `API_BASE_URL=https://<servicio>.onrender.com` y
+   arranca `streamlit run front/streamlit_app.py`.
 
-- **SqliteSaver**: pon `CHECKPOINTER = "sqlite"` en `config.py` y los checkpoints se guardan en `output/checkpoints.sqlite`, así sobreviven a reinicios del proceso.
-- Una cuarta tool de datos estructurados (`consultar_partidos`) y una segunda API (`tiempo_madrid`).
-- El modelo cambia solo a otro si el primero está saturado (503).
-- SDD en [specs/](specs/).
+> En el plan gratuito el servicio se duerme tras 15 min sin tráfico: abre `/health` un minuto antes
+> de la demo.
 
-## 11. Solución de problemas (Windows)
+## 7. Tests
 
-| Síntoma | Causa | Solución |
-|---|---|---|
-| `Windows fatal exception: access violation` en `chromadb` o `DLL load failed` en `onnxruntime` | Runtime de Visual C++ antiguo (< 14.40) | Instalar el redistribuible oficial: `winget install Microsoft.VCRedist.2015+.x64` |
-| `CERTIFICATE_VERIFY_FAILED` al llamar a Gemini | Python no usa los certificados del sistema | Ya resuelto con `truststore` (en `requirements.txt`) |
-| `503 UNAVAILABLE` del modelo | Saturación de Gemini | `src/llm.py` reintenta y pasa al siguiente modelo de `GEMINI_MODELS` |
+```bash
+pytest -q
+```
 
-## 12. Git
+Sin red ni cuota: el LLM es un doble de prueba y la API usa una SQLite temporal. Cubren el agente,
+el RAG, las tools y la API (401, 422, 429, 503, 504, HITL, historial, hilos separados y que la
+`api_key` no aparece en el log). El CI de GitHub Actions ejecuta los tests y un `docker build` con
+comprobación de `/health` contra un Postgres de servicio.
 
-El repo tiene las ramas `main` (estable), `develop` (integración) y una rama `feature/*` por bloque
-de trabajo, que se integra en `develop` con merge `--no-ff`. Es un proyecto individual: no hay
-revisión de PRs entre compañeros.
+## 8. Seguridad
+
+- Secretos solo en `.env` (ignorado por git) y en el panel de Render. `.dockerignore` deja fuera
+  `.env`, `.venv` y `.git`.
+- El log de cada petición protegida guarda método, ruta, `thread_id`, `duration_ms` y `status`;
+  nunca la `api_key`, la clave del LLM ni la `DATABASE_URL`. El access log de uvicorn está
+  desactivado (`--no-access-log`) porque imprimiría `?api_key=` en la URL.
+
+## 9. Solución de problemas
+
+- **`CERTIFICATE_VERIFY_FAILED` en `docker build` o en el contenedor (Windows con antivirus que
+  inspecciona HTTPS, p. ej. Avast).** Solo en local:
+  ```bash
+  python scripts/ca_bundle_windows.py                       # crea certs/ca_bundle.pem (ignorado por git)
+  docker build --secret id=ca,src=certs/ca_bundle.pem -t infosport-api .
+  docker run --rm -p 8000:8000 --env-file .env \
+    -e DATABASE_URL=postgresql://infosport:infosport@host.docker.internal:5433/infosport \
+    -v "$PWD/certs/ca_bundle.pem:/certs/ca.pem:ro" -e SSL_CERT_FILE=/certs/ca.pem -e REQUESTS_CA_BUNDLE=/certs/ca.pem \
+    infosport-api
+  ```
+  En Render y en GitHub Actions no hace falta.
+- **Memoria.** El servicio cabe en 512 MB (pico medido: 338 MB con `docker run -m 512m`) gracias a
+  que las preguntas se embeben con una copia del modelo con pesos mapeados en memoria (ver informe).
+- **El primer `/ask` tras un rato tarda más.** El plan gratuito de Render duerme el servicio; la
+  primera petición lo despierta (cold start).
+
+## 10. Git
+
+`main` (lo que despliega Render) ← `develop` (integración) ← ramas por bloque:
+`feature/contrato-api`, `feature/api-ask`, `feature/postgres-historial`, `feature/seguridad-logs`,
+`fix/llm-timeout`, `feature/front-url-render`, `feature/dockerfile`, `docs/informe`.

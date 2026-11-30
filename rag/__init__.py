@@ -20,6 +20,13 @@ def preparar() -> None:
     print(f"{len(docs)} documentos → {len(chunks)} chunks")
     ejecutar_embeddings()
 
+    from config import EMBEDDING_PROVIDER
+
+    if EMBEDDING_PROVIDER == "local":  # PB3: versión ligera del modelo para las preguntas del servicio
+        from rag.embed import preparar_modelo_consultas
+
+        preparar_modelo_consultas()
+
 
 def indexar() -> int:
     from rag.index import indexar as _indexar

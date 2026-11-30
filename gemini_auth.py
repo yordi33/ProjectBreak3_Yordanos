@@ -14,6 +14,9 @@ except ImportError:
     pass
 
 from google import genai
+from google.genai import types
+
+from config import LLM_TIMEOUT_S
 
 load_dotenv()
 
@@ -23,4 +26,5 @@ def get_client() -> genai.Client:
     api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("Falta GOOGLE_API_KEY en .env (copia .env.example a .env y rellénala)")
-    return genai.Client(api_key=api_key)
+    # timeout en milisegundos: una llamada colgada no puede consumir todo ASK_TIMEOUT_SECONDS
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=int(LLM_TIMEOUT_S * 1000)))

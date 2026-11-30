@@ -1,151 +1,95 @@
-# Informe de decisiones · InfoSport Agente (Project Break 2)
+# Informe de decisiones · InfoSport Agente (Project Break 3 · MLOps)
 
-## 1. Grafo: por qué estos especialistas y este momento HITL
+> El agente multiagente del PB2 (deporte municipal de Madrid), publicado como servicio:
+> API FastAPI + PostgreSQL + Docker + Render, y un front Streamlit que solo habla HTTP.
+>
+> **URL enviada al profesorado:** `https://<servicio>.onrender.com` _(pendiente del despliegue)_
+
+## 1. Sistema desplegado
 
 ```
-START → supervisor ─┬─ especialista_normativa ─────┐
-                    ├─ especialista_instalaciones ─┼─► supervisor
-                    ├─ especialista_imagen ────────┘
-                    └─ sintetizar ─► supervisor ─(FINISH)→ aplicar [HITL] → END
+┌──────────────────────────┐   HTTPS · ?api_key=…    ┌──────────────────────────────────────────┐
+│ Front Streamlit (local)  │ ──────────────────────► │ Render · Web Service (1 contenedor Docker)│
+│ front/streamlit_app.py   │  /health /ask /approve  │  FastAPI (app.py)                         │
+│ solo HTTP: no importa    │  /threads/{id}/messages │   └─ src/service.py                       │
+│ el grafo ni las tools    │ ◄────────────────────── │       └─ agente PB2 (LangGraph + MemorySaver)│
+└──────────────────────────┘        JSON             │           ├─ RAG: Chroma + fastembed (en la imagen)
+                                                     │           └─ tools: datos.madrid.es, Open-Meteo, hora, visión
+                                                     └──────────────┬───────────────┬───────────┘
+                                                      DATABASE_URL  │               │ GOOGLE_API_KEY
+                                                                    ▼               ▼
+                                                   ┌──────────────────────┐  ┌──────────────┐
+                                                   │ Render · PostgreSQL  │  │ Gemini API   │
+                                                   │ conversation/message │  │ (LLM)        │
+                                                   └──────────────────────┘  └──────────────┘
 ```
 
-- **Tres especialistas, uno por tipo de fuente.** Las preguntas de InfoSport caen en tres grupos:
-  - lo que dice un **documento** (reglamento, clasificaciones): lo resuelve el RAG;
-  - lo que dicen los **datos vivos o tabulares** (polideportivos, tiempo, partidos): lo resuelven las APIs y pandas;
-  - lo que dice una **imagen**.
+## 2. Contrato: qué es público y qué lleva `api_key`
 
-  Separarlos permite dar a cada uno una allowlist mínima. Por ejemplo, el especialista de imagen no
-  puede llamar a APIs y el de normativa no puede leer ficheros. Así cada prompt es corto y concreto.
-  Un pedido mixto («¿a qué hora abre el CDM y qué normas debo cumplir?») pasa por dos especialistas.
-- **El supervisor decide con el LLM (temperatura 0), pero Python lo vigila:**
-  - valida la opción elegida;
-  - no deja visitar dos veces al mismo especialista;
-  - corta en `MAX_ITER=6`;
-  - impide sintetizar sin haber consultado a nadie;
-  - si el LLM falla, aplica un **fallback determinista** por palabras clave.
-- **HITL justo antes de `aplicar`** (`interrupt_before=["aplicar"]`). El plan ya está completo y
-  revisable, pero todavía no se ha cerrado nada. `done` solo cambia en `aplicar`, nunca por decisión
-  del LLM. Si se rechaza, el reinicio es parcial: se borran el plan, las notas y los visitados, pero
-  se conservan el hilo y el historial, y se puede pedir otra cosa en el mismo `thread_id`.
+El contrato se escribió antes del código en [specs/05_api_contrato.md](../specs/05_api_contrato.md).
 
-## 2. Tools: qué hace cada una y cómo se conecta el RAG
-
-| Tool | Categoría | Qué hace |
+| Ruta | Pública | Por qué |
 |---|---|---|
-| `rag_ask` | RAG completo | Llama a `rag.responder()`: embedding de la pregunta → top-4 en Chroma → Gemini con contexto → JSON `{respuesta, hay_evidencia, fuentes}` |
-| `buscar_polideportivos` | API externa | Open data de centros deportivos municipales (datos.madrid.es). Si la red falla, usa un JSON local |
-| `tiempo_madrid` | API externa | Open-Meteo: tiempo actual y previsión del día. El fallback se marca como «NO actuales» |
-| `consultar_partidos` | Datos estructurados | Filtro exacto con pandas sobre los 28.743 partidos |
-| `hora_actual` | Auxiliar | Fecha, hora y día de la semana en Europe/Madrid |
-| `describir_imagen` | Multimodal | Gemini visión. Solo lee rutas dentro de `assets/` o `output/uploads/` |
+| `GET /health` | Sí | Render la usa como health check y el front la consulta sin clave |
+| `GET /docs` | Sí | El profesorado tiene que poder ver el contrato sin credenciales |
+| `POST /ask` | No (`api_key`) | Gasta cuota del LLM: abierta sería una factura sin control |
+| `POST /approve` | No (`api_key`) | Cierra turnos y escribe en la base de datos |
+| `GET /threads/{id}/messages` | No (`api_key`) | Devuelve conversaciones guardadas |
 
-**Enchufe del RAG:** el módulo `rag/` es el PB1 refactorizado y su API se puede usar sin UI
-(`responder`, `rag_ask`). `src/tools/rag_ask.py` lo envuelve con `@tool` de LangChain. El especialista
-nunca lo llama directamente: propone `{"accion":"tool","tool":"rag_ask","args":{...}}` y
-`ejecutar_tool` comprueba la allowlist global y la del especialista, ejecuta la tool y registra la
-traza (`tool, args, status, ms, preview`).
+Sin clave o con una incorrecta → 401; servicio sin `API_KEY` → 503; body inválido → 422;
+más de `RATE_LIMIT_PER_MINUTE` → 429; turno por encima de `ASK_TIMEOUT_SECONDS` → 504.
 
-**Decisión de corpus:** el CSV de partidos no se embebe. Son 28k filas, que con la cuota gratuita
-supondrían horas de indexado, y preguntas como «¿coordenadas del campo de PECHETINGS el 31/01?» se
-responden mejor con un filtro exacto. La clasificación se indexa como **un documento por grupo**: en
-el PB1, con una fila por chunk y `TOP_K=2`, faltaban equipos del grupo.
+## 3. Datos: qué hay en PostgreSQL y qué se pierde al reiniciar
 
-## 3. HITL observado
+- **PostgreSQL** (SQLModel, `create_all` al arrancar):
+  - `conversation(thread_id PK, created_at, updated_at)`
+  - `message(id, thread_id FK, role, content, turno, created_at)`
 
-**Aprobación** (Streamlit, thread `infosport-55293396`). Pedido: *«Lee este cartel: ¿qué días cierra
-el centro y cómo llego en metro?»* con `assets/imagen_demo.png`. El supervisor eligió
-`especialista_imagen` → `describir_imagen` (8,3 s) → `sintetizar`. El plan tenía 2 pasos (evitar los
-días 24, 25 y 31 de diciembre, el 1 de enero y el 1 de mayo; ir en metro Línea 9 hasta Pavones). Tras
-pulsar **Aprobar** el log mostró `[aplicar] HITL: APROBADO → done=True`, el chat quedó cerrado y el
-historial recogió `decision: aprobar`.
+  Solo se guardan **turnos cerrados**: cuando el plan se aprueba (`done=true`) se escriben el
+  mensaje del usuario y la respuesta con el plan aprobado, en una sola transacción. Un plan
+  rechazado no pasa al historial.
+- **En memoria (`MemorySaver`)**: el checkpoint del grafo de cada `thread_id`, incluido un plan que
+  espera aprobación. **Si el servicio se reinicia (redeploy, caída o el free tier que se duerme),
+  ese HITL a medias se pierde**: el front recibe «No hay ningún plan pendiente» al aprobar y hay que
+  repetir la pregunta. El historial de turnos cerrados no se pierde porque está en PostgreSQL. Llevar
+  el checkpoint de LangGraph a Postgres queda fuera del alcance; por la misma razón el servicio
+  corre con un solo proceso de uvicorn (varios procesos no compartirían la memoria del grafo).
 
-**Rechazo** (thread `infosport-0ed626c9`). Pedido: *«¿A qué hora cierra la taquilla del CDM La Elipa
-y hace buen tiempo hoy para correr?»*. El supervisor eligió `especialista_instalaciones`, que llamó a
-`buscar_polideportivos({"texto":"La Elipa"})` (API, 570 ms) y a `tiempo_madrid()` (API, 864 ms). La
-respuesta: la taquilla cierra a las 20:30, cielo despejado y 15 °C. Tras **rechazar** con el
-comentario «no me convence», el log mostró `RECHAZADO → plan descartado, done=False`. El siguiente
-mensaje en el **mismo thread** («qué partidos de fútbol sala están suspendidos») se procesó con
-normalidad (`consultar_partidos`: 34 partidos), se aprobó, y el historial del hilo contiene los dos
-turnos. Esto confirma que el checkpointer reutiliza el `thread_id`.
+## 4. Prueba de vida
 
-## 4. Multimodal
+_(pendiente del despliegue: turno cerrado en la URL pública → redeploy → `GET …/messages` sigue
+devolviéndolo)_
 
-La imagen es `assets/imagen_demo.png`, una ficha del CDM Moratalaz generada por
-`scripts/crear_imagen_demo.py` con datos reales del open data (dirección, horario de taquilla,
-cierres, metro y accesibilidad). Ante la pregunta «¿a qué hora cierra la taquilla el sábado?», la tool
-devolvió la transcripción completa (C/ Valdebernardo 2, L-V de 9 a 20:30, sábados y domingos de 9 a
-14:30, metro Pavones L9) y respondió correctamente **14:30 h**. No inventó ningún dato.
+## 5. Conclusiones de arquitectura y coste
 
-## 5. RAG: indexado, pregunta del corpus y abstención
+_(pendiente del despliegue)_
 
-`python main.py --prepare --index` → 1.585 documentos, **1.674 chunks** indexados en Chroma (≈80 s).
+## 6. Conclusiones de CI/CD
 
-| Pregunta | Resultado | Fuente / chunks |
-|---|---|---|
-| ¿Qué multa máxima se aplica a las faltas muy graves? | «hasta 3.000 euros» (art. 60) · `hay_evidencia=true` | Reglamento, distancia 0,31 |
-| ¿Obligaciones de los usuarios? | Enumera los deberes a)–g) del reglamento | Reglamento, distancia 0,19 |
-| ¿Quién quedó primero en JDM VIV MBC BEN MIX? | VALLEKAS BASKET ANGEL NIETO | clasificación CSV, distancia 0,30 |
-| ¿Calorías en 45 min en las barcas de recreo? | **Abstención** · `hay_evidencia=false`, `fuentes=[]` | mejor distancia 0,59 (no relevante) |
+_(pendiente del despliegue)_
 
-*Hallazgo:* el JSON de evaluación del PB1 daba «1.500 €» como respuesta correcta para las muy graves,
-pero el artículo 60.1 dice **3.000 €** (1.500 € es para las graves). El RAG acertó y la nota estaba mal.
+## 7. Tres fallos y qué haría después
 
-**Vía el agente** (`python main.py --demo --auto`, log en `output/demo_cli.log`, mismo thread
-`infosport-c076ea28`, 3 turnos):
-1. *«Quiero nadar en el CDM Moratalaz esta tarde: hora de cierre de taquilla, metro y normas»*:
-   supervisor → `especialista_instalaciones` (`buscar_polideportivos`, `hora_actual`) →
-   `especialista_normativa` (`rag_ask`) → `sintetizar`. Respuesta: cierra a las 20:30, y como eran
-   las 20:57 de un lunes la taquilla ya estaba cerrada; metro Pavones L9. Plan de 3 pasos →
-   **aprobado** → `done=True`.
-2. *Clasificación + tiempo*: `rag_ask` + `consultar_partidos` + `tiempo_madrid`. Plan → **rechazado**
-   → `done=False`, y el hilo sigue.
-3. *Cartel*: `especialista_imagen` → `describir_imagen` → horario y cierres correctos → **aprobado**.
-
-En una primera ejecución de la demo, `gemini-3.5-flash` devolvió **429** (cuota agotada) y los
-especialistas se quedaban sin datos. Se añadieron dos defensas, enfriamiento del modelo agotado y un
-fallback determinista por especialista (ver fallo 2).
-
-## 6. Tres fallos y qué haríamos en MLOps / siguiente iteración
-
-1. **Cuota de embeddings.** Con `gemini-embedding-001` en la cuota gratuita se procesaba un lote
-   por minuto, un corte de red (`WinError 10053`) tumbó el primer intento y, a los ~750 de 1.685
-   chunks, la API pidió esperar **45.205 s**: la cuota *diaria* estaba agotada. Tampoco se podían
-   embeber las preguntas del RAG, así que el agente se quedaba sin RAG. *Decisión:* embeddings
-   **locales** con fastembed (`paraphrase-multilingual-MiniLM-L12-v2`). Ahora 1.674 chunks se indexan
-   en unos 80 s, sin cuota ni red. Gemini se mantiene para el LLM y la visión, y como opción
-   configurable para los embeddings. Como el modelo local trunca a unos 128 tokens, se bajó
-   `CHUNK_SIZE` a 700 para los PDF y cada tabla de clasificación se dejó como **un único chunk**. Al
-   principio se partía, y para «¿quién quedó primero en JDM VIV MBC BEN MIX?» solo se recuperaba el
-   trozo con las posiciones 8 y 9. *MLOps:*
-   construir el índice en CI como **artefacto versionado** (Chroma + hash del corpus + modelo de
-   embeddings) y no reindexar si nada cambia.
-2. **Disponibilidad y cuota de los modelos.** `gemini-flash-latest` devolvía 503 por saturación,
-   `gemini-2.5-flash` ya da 404 a usuarios nuevos y, en mitad de la demo, `gemini-3.5-flash` agotó
-   su cuota (429). Sin LLM, supervisor y especialistas acababan en «Sin datos». *Mitigación:*
-   - `src/llm.py` reintenta los 503, pone en **enfriamiento** el modelo con 429 y salta al siguiente de
-     `GEMINI_MODELS` (5 modelos). El log indica qué modelo respondió.
-   - El supervisor tiene un fallback por palabras clave.
-   - Cada especialista tiene un **fallback determinista** que llama a su tool principal
-     (`rag_ask`, `describir_imagen`, `tiempo_madrid`…). Así siempre hay datos reales de las tools. *MLOps:*
-   métricas de latencia y error por modelo, alertas y *circuit breaker*; fijar versiones de modelo
-   por entorno.
-3. **Entorno y fuentes.** En Windows, Python daba `CERTIFICATE_VERIFY_FAILED` contra la API de Google
-   (no usaba el almacén de certificados del sistema). Se arregló con `truststore`. Además, ChromaDB
-   1.x y onnxruntime se caían (`access violation` / `DLL load failed`) por un runtime de Visual C++
-   antiguo (14.31); se resuelve instalando el redistribuible oficial de Microsoft. Además, madrid.es
-   responde 403 a las descargas automáticas de PDFs nuevos (tarifas 2026, normativa JDM), así que el
-   corpus se quedó en el del PB1. *Siguiente iteración:* descargar esos PDFs a mano, documentarlos y
-   reindexar. *MLOps:* contenedor con certificados controlados y una ingesta programada con
-   validación del corpus.
-
-Otros detalles corregidos durante las pruebas:
-- El sintetizador citaba al especialista en lugar de la fuente; se corrigió el prompt.
-- `itertuples` renombraba las columnas que empiezan por `_`.
-- La regex del PB1 `\n{3.}` no hacía nada.
-
-## 7. Siguientes pasos (pieza 3 · MLOps)
-
-- Empaquetar con Docker: la API del agente (FastAPI con `procesar_turno` y `aprobar_plan`) separada de la UI.
-- Cambiar `MemorySaver` por `SqliteSaver` o Postgres (ya está preparado: `CHECKPOINTER="sqlite"`).
-- Hacer observable `output/agent_trazas.jsonl` y `output/rag_metrics_log.json` (LangSmith o Prometheus).
-- Evaluación automática: preguntas del corpus y fuera del corpus en CI, midiendo la tasa de abstención correcta.
+1. **El LLM saturado tumbaba el turno (504).** Probando el front en local, `gemini-3.5-flash`
+   tardó **155 s** en responder a un simple «ok» porque la API estaba saturada; con varias llamadas
+   por turno, el turno pasó de 300 s y la API devolvió 504. Dos modelos de la lista del PB2 ya
+   estaban retirados (404). Solución: timeout de 30 s por llamada (`LLM_TIMEOUT_S`) que salta al
+   siguiente modelo, y `gemini-3.5-flash-lite` (≈2 s) primero. El mismo turno bajó a ≈20 s.
+   Después: medir latencia por modelo y elegir el orden en caliente.
+2. **La imagen no cabía en 512 MB de RAM (plan gratuito de Render).** Con el contenedor arrancado,
+   un turno subía a **777–811 MB**. Medido por partes: la API y las librerías ≈ 206 MB, y el modelo
+   de embeddings de las preguntas ≈ 600 MB (ONNX Runtime con optimizaciones de grafo + el
+   `tokenizer.json` de 250 000 piezas, que solo él ocupaba 278 MB). Solución sin cambiar los
+   vectores: en el `docker build` se guarda una copia del mismo modelo con los **pesos en un
+   fichero externo que ONNX Runtime mapea en memoria** (de la tabla de vocabulario solo se cargan
+   las filas usadas) y se usa el **tokenizador SentencePiece** original (54 MB, mismos ids). Coseno
+   1,000000 frente a fastembed en todas las preguntas probadas. Resultado con el contenedor
+   limitado a 512 MB (`docker run -m 512m`): **170 MB al arrancar y 338 MB de pico** con turnos de
+   RAG, API, partidos y multimodal, sin OOM. Después: vigilar la métrica de memoria de Render.
+3. **El antivirus rompía el HTTPS en local (Docker y Python).** Avast inspecciona el HTTPS con su
+   propio certificado raíz; `pip` dentro del `docker build` fallaba con `CERTIFICATE_VERIFY_FAILED`
+   y lo mismo las llamadas a Gemini desde el contenedor. En Render y en GitHub Actions no pasa.
+   Solución solo para desarrollo: `scripts/ca_bundle_windows.py` exporta los certificados de Windows
+   y se pasan al build como **secreto opcional** (`--secret id=ca,…`, nunca se copia a la imagen) y
+   al contenedor local con `SSL_CERT_FILE`. Después: documentarlo en el README como paso de
+   «solución de problemas» y no depender de él en ningún entorno compartido.

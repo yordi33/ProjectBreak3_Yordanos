@@ -1,4 +1,13 @@
-# Python 3.10+ (probado con 3.13)
+# Servicio (API + agente + RAG). Es lo que se instala en la imagen Docker.
+# Python 3.10+ (probado con 3.13). El front tiene sus propias dependencias en front/requirements.txt.
+
+# API y base de datos (Project Break 3)
+fastapi>=0.115
+uvicorn[standard]>=0.34
+sqlmodel>=0.0.24
+psycopg[binary]>=3.2
+
+# Agente y RAG (Project Break 2)
 langgraph>=1.2
 langgraph-checkpoint-sqlite>=3.1
 langchain-core>=1.6
@@ -7,8 +16,9 @@ langchain-text-splitters>=1.1
 google-genai>=2.30
 chromadb>=1.5
 fastembed>=0.9
+onnx>=1.17          # PB3: copia del modelo con pesos externos (mapeados en memoria)
+sentencepiece>=0.2  # PB3: tokenizador ligero para las preguntas
 onnxruntime>=1.22
-streamlit>=1.65
 pypdf>=6.0
 pandas>=2.2
 python-dotenv>=1.0
@@ -17,4 +27,3 @@ requests>=2.32
 pillow>=11.0
 truststore>=0.10
 tzdata>=2024.1
-pytest>=8.0
