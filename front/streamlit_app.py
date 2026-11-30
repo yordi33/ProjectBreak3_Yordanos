@@ -16,6 +16,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+try:  # certificados del sistema: evita CERTIFICATE_VERIFY_FAILED con antivirus que inspeccionan HTTPS
+    import truststore
+
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 import requests
 import streamlit as st
 from dotenv import load_dotenv
