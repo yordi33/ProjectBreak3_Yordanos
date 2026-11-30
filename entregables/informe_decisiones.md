@@ -3,7 +3,8 @@
 > El agente multiagente del PB2 (deporte municipal de Madrid), publicado como servicio:
 > API FastAPI + PostgreSQL + Docker + Render, y un front Streamlit que solo habla HTTP.
 >
-> **URL enviada al profesorado:** `https://<servicio>.onrender.com` _(pendiente del despliegue)_
+> **URL enviada al profesorado:** <https://infosport-agente.onrender.com> · Swagger en
+> <https://infosport-agente.onrender.com/docs> (la API key de demo va por el canal de entrega).
 
 ## 1. Sistema desplegado
 
@@ -57,16 +58,75 @@ más de `RATE_LIMIT_PER_MINUTE` → 429; turno por encima de `ASK_TIMEOUT_SECOND
 
 ## 4. Prueba de vida
 
-_(pendiente del despliegue: turno cerrado en la URL pública → redeploy → `GET …/messages` sigue
-devolviéndolo)_
+URL: **https://infosport-agente.onrender.com** (Web Service Docker + PostgreSQL free, región Frankfurt).
+
+1. `GET /health` → `{"status":"ok","storage":"postgresql","database":"ok","version":"1.0.0"}`
+   (29 s en la primera petición: el servicio estaba dormido; 0,6 s después).
+2. `POST /ask` con `auto_aprobar=true` y la pregunta «¿Qué normas debo cumplir como usuario de una
+   piscina municipal?» → 200 en 12,8 s, `tools: ["rag_ask"]`, `done: true`,
+   `thread_id: infosport-4f6c5065`.
+3. `GET /threads/infosport-4f6c5065/messages` → `user` y `assistant` del turno 1, guardados a las
+   17:28:42 UTC.
+4. **Redeploy manual** en Render (*Manual Deploy → Deploy latest commit*).
+5. Tras el redeploy, `GET /threads/infosport-4f6c5065/messages` devuelve **los mismos dos mensajes
+   con la misma hora**: el historial vive en PostgreSQL, no en el contenedor.
+
+También en la URL pública: `/ask` sin clave → 401; `auto_aprobar=false` → `pendiente_hitl=true` y
+`/approve` lo cierra o lo rechaza; el front Streamlit con `API_BASE_URL` = esa URL hizo un turno
+completo (pregunta → plan → Aprobar → historial leído de la API).
 
 ## 5. Conclusiones de arquitectura y coste
 
-_(pendiente del despliegue)_
+**Piezas.** Front Streamlit en local (solo HTTP) → **un Web Service** en Render con API + agente +
+RAG en la misma imagen → **PostgreSQL managed** de Render; fuera, la API de Gemini y dos APIs
+públicas (datos.madrid.es y Open-Meteo). La API va en **un solo contenedor** porque el agente y el
+RAG se llaman en el mismo proceso: separar el RAG en otro servicio añadiría red, latencia y otro
+despliegue sin ganar nada a esta escala, y el checkpoint del grafo (`MemorySaver`) obliga además a
+un único proceso.
+
+**Límites que se notaron de verdad.**
+- **RAM**: el plan free tiene 512 MB y la primera imagen llegaba a ~800 MB en un turno (fallo 2).
+  Tras el cambio del modelo de preguntas, el pico medido con `docker run -m 512m` es 338 MB.
+- **LLM saturado**: un modelo tardó 155 s en responder y tumbó un turno con 504 (fallo 1). Con
+  timeout por llamada y el modelo lite primero, los turnos en Render tardan 8–13 s.
+- **Cold start**: el plan free duerme el servicio tras 15 min sin tráfico; la primera petición
+  tardó 29 s. En la demo hay que abrir `/health` un minuto antes.
+
+**Escalado.** El primer paso con más usuarios sería **subir de plan** (más RAM y CPU, y sin
+dormirse). No se montan varias réplicas ni colas: `MemorySaver` vive en memoria del proceso y con
+réplicas un `/approve` podría llegar a una instancia que no tiene el plan pendiente; antes habría
+que llevar el checkpoint a Postgres.
+
+**Dos facturas (orden de magnitud).**
+- **Infraestructura**: ahora **0 €/mes** (Web Service free + PostgreSQL free, que caduca a los
+  30 días). Para producción sin dormirse, el plan de pago más pequeño de Web Service y de Postgres
+  rondan los 7 $ y 6 $ al mes: **≈ 13 $/mes** (precios de render.com/pricing al consultarlo; a
+  confirmar).
+- **Tokens de un `/ask`** (medido con `usage_metadata` de Gemini): **6–9 llamadas**, **≈ 2.900–4.900
+  tokens de entrada y ≈ 600 de salida** (supervisor, especialistas, RAG y síntesis). Con precios de
+  referencia de un modelo *flash-lite* (del orden de 0,10 $ por millón de tokens de entrada y
+  0,40 $ por millón de salida), un turno cuesta **≈ 0,001 $**: mil preguntas, ≈ 1 $. En la demo se
+  usa la capa gratuita de Google AI Studio, cuyo límite real es la cuota por minuto, no el dinero.
 
 ## 6. Conclusiones de CI/CD
 
-_(pendiente del despliegue)_
+- **Qué se comprueba antes de cada deploy.** El workflow `.github/workflows/tests.yml` ya lo hace en
+  cada push y PR a `develop` y `main`: (1) `pytest` con 65 tests que **no llaman al LLM ni a la red**
+  (LLM falso, SQLite temporal) y cubren 401/422/429/503/504, HITL e historial; (2) **`docker build`**
+  de la imagen real (con el índice del RAG) y `docker run` contra un Postgres de servicio hasta que
+  `/health` responde. La PR `develop → main` se mergeó con los dos jobs en verde.
+- **Dónde están los secretos.** En local, en `.env` (en `.gitignore` y en `.dockerignore`); en
+  producción, en las variables del panel de Render. Nunca en el repositorio (cualquiera podría
+  usarlos y quedan en el historial de git) ni en los logs: el log de la API no imprime la query, el
+  access log de uvicorn está desactivado y un filtro tacha `api_key=` si aparece.
+- **Cómo se despliega.** Push (merge de PR) a `main` → Render reconstruye la imagen con el
+  Dockerfile y la publica (auto-deploy). **Rollback**: en Render, *Deploys → Rollback* al deploy
+  anterior que funcionaba (o `git revert` en `main`, que vuelve a desplegar). El historial no se
+  pierde en ninguno de los dos casos porque está en Postgres.
+- **Desarrollo frente a producción.** El mismo código y la misma imagen; lo que cambia son las
+  variables: en local, `.env` con Postgres en Docker (`localhost:5433`), timeout corto para probar el
+  504 y la URL local en el front; en Render, `DATABASE_URL` interna del Postgres managed,
+  `ASK_TIMEOUT_SECONDS=300` y el front apuntando a la URL pública.
 
 ## 7. Tres fallos y qué haría después
 
