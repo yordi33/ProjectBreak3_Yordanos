@@ -12,9 +12,9 @@ publicado como **servicio**: API REST con FastAPI y Swagger, historial en **Post
 
 | | |
 |---|---|
-| **URL del servicio (Render)** | `https://<servicio>.onrender.com` · se completa tras el despliegue |
-| Swagger | `<URL>/docs` |
-| Health | `<URL>/health` |
+| **URL del servicio (Render)** | <https://infosport-agente.onrender.com> |
+| Swagger | <https://infosport-agente.onrender.com/docs> |
+| Health | <https://infosport-agente.onrender.com/health> |
 | Contrato HTTP (escrito antes del código) | [specs/05_api_contrato.md](specs/05_api_contrato.md) |
 | Informe de decisiones | [entregables/informe_decisiones.md](entregables/informe_decisiones.md) |
 | README del agente (PB2) | [docs/README_pb2.md](docs/README_pb2.md) |
@@ -163,8 +163,8 @@ O todo junto (Postgres + API): `docker compose up --build`.
 | `ASK_TIMEOUT_SECONDS` | `300` |
 | `RATE_LIMIT_PER_MINUTE` | `30` |
 
-4. Comprueba `https://<servicio>.onrender.com/health` (debe decir `"storage": "postgresql"`) y `/docs`.
-5. Front contra Render: en `front/.env` pon `API_BASE_URL=https://<servicio>.onrender.com` y
+4. Comprueba `https://infosport-agente.onrender.com/health` (debe decir `"storage": "postgresql"`) y `/docs`.
+5. Front contra Render: en `front/.env` pon `API_BASE_URL=https://infosport-agente.onrender.com` y
    arranca `streamlit run front/streamlit_app.py`.
 
 > En el plan gratuito el servicio se duerme tras 15 min sin tráfico: abre `/health` un minuto antes
