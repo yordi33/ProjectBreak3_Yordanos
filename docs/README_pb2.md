@@ -16,7 +16,6 @@ propone un plan que un humano **aprueba o rechaza** (HITL). Las conversaciones s
 |---|---|
 | **Vídeo de la presentación** (13 min) | [entregables/presentacion_infosport_agente.mp4](../entregables/pb2/presentacion_infosport_agente.mp4) |
 | Diapositivas (PDF) | [entregables/presentacion_infosport_agente.pdf](../entregables/pb2/presentacion_infosport_agente.pdf) |
-| Guion | [entregables/guion_presentacion.pdf](../entregables/pb2/guion_presentacion.pdf) |
 | Informe de decisiones | [entregables/informe_decisiones.md](../entregables/pb2/informe_decisiones.md) |
 
 ---
@@ -97,7 +96,7 @@ ProjectBreak2_Yordanos/
 ├── specs/                  # SDD
 ├── tests/                  # pytest: tools, RAG, grafo y HITL (sin red ni API key)
 ├── docs/img/               # capturas del README
-├── entregables/            # informe · presentación (PDF y vídeo MP4) · guion
+├── entregables/            # informe · presentación (PDF y vídeo MP4)
 └── .streamlit/config.toml
 ```
 
